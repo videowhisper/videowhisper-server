@@ -1,0 +1,32 @@
+{
+  "edition": "free",
+  "release": "0.1.0-rc.6",
+  "files": {
+    ".dockerignore": "902a8a70cf9ab582e30649173474d7d2a7e96a01fe72718dde3a5eba42283c72",
+    ".gitignore": "0de326622bac843aaa12b30398e44bce73a2e64f22a11d2e6c11e8131b1ed18d",
+    "LICENSE": "e1c15e91ce22ab264ab9919b44f16f6420e80f0e44444295853e8236d0470947",
+    "README.md": "7feb03e2a2328d72377405c32cf9fd3f30de262b24d16ff0e2fd9ef79b39bd3f",
+    "SECURITY.md": "bf89857950e7f4a27aeb3c907c8434eca285d7d301aa18523294499c4ab09849",
+    "compose.yml": "d8b84512dd13758153aa84fe5f9c0add01f6277b7ab635af96dd8ad7ee75ba04",
+    "core.json": "9dbd149f1c9ee4d1f7638bcf3b5c2c455f3680b1f92432b2ace67f83649f45f9",
+    "package.json": "7f930ac4ccc281d95b976885b35053e7cfe11469547e474f5b58e3e9772a9bd3",
+    "deploy/Dockerfile.control": "bf0d654c599328dcfac6dede83f16e1314520fb1fa03e1d15cdcd8ebedccb54b",
+    "deploy/Dockerfile.nginx": "ab466254f5b608552eaee6405d91b9675175f3f7ace7bac92eab96b9497a0f95",
+    "deploy/Dockerfile.signaling": "e50144accf107ef205282c7bfd44dabfc1ec2508bf6f1ed5c7ea7a220aa8ddf3",
+    "deploy/mediamtx.yml": "4ee39b982ab9f10a21a2084b39e1eed2b5f17cf4781dabc5af6ffe2fb530c11b",
+    "deploy/nginx.conf": "4b7a37531692d8b9e6232211e293a273cbcf4f35abaa67bc0de738555a46d4b1",
+    "scripts/local-account.mjs": "33a57aa362b736c6941ae92352cf7aa690ddf4c653f539393b532f66fa10a0cd",
+    "scripts/prepare-core.mjs": "840d27344ae0c075715de23b5073a2b509255b6281593d4247e07e37ae1bb10e",
+    "scripts/prepare-release.mjs": "0b0351c3735a8900163e3c0f5c53fab9f4b60a42c34ff7b28560ef3bee112659",
+    "scripts/server-branding.mjs": "14c7e4b4547c9e553237cc58cad4e1ba42b84277fe67c3fa6c090783b0b7423a",
+    "src/accounts.mjs": "c621980618bb788241ab29a931441763fea8269da5ab2944148333faedcaa3af",
+    "src/grants.mjs": "85968125444d47de45235a7ff794ce79d6d63b73395515d196eb6ad08db5dfca",
+    "src/mediamtx.mjs": "9484885a6e2e686a2198cae575196147583ef2ac04c0970fc950be354746c47e",
+    "src/server.mjs": "5302b053b5d126f9c08f0a30b625c15dd05013311dbb85660e87323449a96db9",
+    "tests/branding.integration.mjs": "355d516c7d2d2955fca4348c9acd83335f0f60cc627080bb9ce7076287cf5b77",
+    "tests/local-account.test.mjs": "2239c11f80f55599d1189f76304f202b788638e08f8d2709718a895d66589410",
+    "tests/static-signaling.integration.cjs": "5207dccf25b8ad90c0d6111106f2e2ce7d9464e09dcc2e6fba1af1dbf23d1aa5",
+    "tests/media.integration.mjs": "2b6740801d955955c4270085138ef4250b604f417ce3eaf7f4cdbd5dd48f43a0",
+    "tests/streaming.test.mjs": "c03e128a758abb91dfdbddd22b55e23e72e9233cc85d08680acbd340e09a7d39"
+  }
+}

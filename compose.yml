@@ -1,0 +1,74 @@
+services:
+  control:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.control
+    environment:
+      VWS_CONTROL_HOST: 0.0.0.0
+      VWS_CALLBACK_HOST: 0.0.0.0
+      VWS_GRANTS_FILE: /var/lib/vws/grants.json
+      VWS_MAX_ACTIVE_GRANTS: ${VWS_MAX_ACTIVE_GRANTS:-10}
+      VWS_STREAMING_SIGNING_KEY: ${VWS_STREAMING_SIGNING_KEY:?Set a unique signing key}
+      VWS_ALLOW_INSECURE_LOOPBACK: ${VWS_ALLOW_INSECURE_LOOPBACK:-0}
+      VWS_CRM_SETTINGS_URL: ${VWS_CRM_SETTINGS_URL:-}
+      VWS_CRM_ACCOUNT: ${VWS_CRM_ACCOUNT:-}
+      VWS_CRM_POLICY_FIELD: ${VWS_CRM_POLICY_FIELD:-}
+      VWS_LOCAL_ACCOUNTS_FILE: ${VWS_LOCAL_ACCOUNTS_FILE:-}
+      VWS_WEBRTC_URL: ${VWS_WEBRTC_URL:-}
+      VWS_MEDIAMTX_API_URL: http://mediamtx:9997
+      VWS_RTMP_URL: ${VWS_RTMP_URL:-}
+      VWS_SEGMENT_URL: ${VWS_SEGMENT_URL:-}
+    ports: ['127.0.0.1:9490:9490']
+    volumes:
+      - grants:/var/lib/vws
+      - type: bind
+        source: ${VWS_ACCOUNTS_HOST_FILE:-/dev/null}
+        target: /run/vws/accounts.json
+        read_only: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+
+  mediamtx:
+    image: ${VWS_MEDIAMTX_IMAGE:-bluenviron/mediamtx:1.21.4@sha256:c730bccdbc8739f8f0c13cefe9bea8b61926f599b88fa4d0d229baa91846c7bc}
+    environment:
+      MTX_WEBRTCADDITIONALHOSTS: ${VWS_WEBRTC_HOST:-127.0.0.1}
+      MTX_WEBRTCALLOWORIGINS: ${VWS_WEBRTC_ORIGIN:-http://127.0.0.1:9488}
+    volumes:
+      - ./deploy/mediamtx.yml:/mediamtx.yml:ro
+    ports: ['127.0.0.1:9489:8889', '127.0.0.1:8189:8189/udp']
+    depends_on: [control]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+
+  nginx:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.nginx
+    ports: ['127.0.0.1:9435:1935', '127.0.0.1:9480:8080']
+    depends_on: [control]
+    tmpfs:
+      - /var/lib/vws/hls:size=64m,uid=33,gid=33,mode=0700
+      - /var/lib/vws/dash:size=64m,uid=33,gid=33,mode=0700
+    security_opt: ['no-new-privileges:true']
+
+  signaling:
+    profiles: [signaling]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.signaling
+    env_file:
+      - path: ${VWS_SIGNALING_ENV:-./.deploy/signaling.env}
+        required: false
+    environment:
+      PORT: '9492'
+      LISTEN_ADDRESS: 0.0.0.0
+      CERTIFICATE: /certs/tls
+    volumes:
+      - ${VWS_SIGNALING_CERTS:-./.deploy/certs}:/certs:ro
+    ports: ['127.0.0.1:9492:9492']
+    security_opt: ['no-new-privileges:true']
+
+volumes:
+  grants:

@@ -1,0 +1,24 @@
+logLevel: error
+api: true
+apiAddress: :9997
+metrics: false
+pprof: false
+playback: false
+rtsp: false
+rtmp: false
+hls: false
+srt: false
+moq: false
+webrtc: true
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcIPsFromInterfaces: false
+authMethod: http
+authHTTPAddress: http://control:9491/internal/mediamtx/auth
+authHTTPExclude: []
+pathDefaults:
+  overridePublisher: false
+  maxReaders: 3
+  record: false
+paths:
+  all_others:

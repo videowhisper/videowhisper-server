@@ -1,0 +1,149 @@
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ACCOUNT, accountReader, boundedText } from './accounts.mjs';
+import { MEDIA_PATH, mediaPath, openGrants, safeEqual, STREAM } from './grants.mjs';
+import { mediaMTXStatus } from './mediamtx.mjs';
+
+const MAX_REQUEST = 4096;
+const BEARER = /^Bearer ([a-zA-Z0-9._~-]{16,512})$/i;
+const SEGMENT = /^\/(hls|dash)\/([a-z0-9-]+)\/[a-zA-Z0-9_.-]+$/;
+
+function bearer(request) {
+  return BEARER.exec(request.headers.authorization ?? '')?.[1] ?? '';
+}
+
+function reply(response, status, body) {
+  response.writeHead(status, {
+    'Cache-Control': 'no-store',
+    'Content-Type': 'application/json',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  response.end(body === undefined ? undefined : JSON.stringify(body));
+}
+
+function handle(handler) {
+  return async (request, response) => {
+    try {
+      await handler(request, response);
+    } catch (error) {
+      const status = error instanceof SyntaxError ? 400 : error instanceof RangeError ? 413 : 503;
+      if (!response.headersSent && !response.destroyed) reply(response, status, { error: 'Request could not be completed' });
+    }
+  };
+}
+
+function http(handler) {
+  return createServer({ headersTimeout: 5000, requestTimeout: 8000, maxHeaderSize: 8192 }, handle(handler));
+}
+
+export function streamingServers({ grants, readAccount, endpoints, mediaStatus = null }) {
+  const control = http(async (request, response) => {
+    if (request.method === 'GET' && request.url === '/health') return reply(response, 200, { status: 'ok' });
+    const checking = request.method === 'POST' && request.url === '/v1/streams/status';
+    if (!checking && (request.url !== '/v1/streams' || !['POST', 'DELETE'].includes(request.method))) return reply(response, 404);
+    const credential = bearer(request);
+    if (!credential) return reply(response, 401);
+    const input = JSON.parse(await boundedText(request, MAX_REQUEST));
+    if (!input || typeof input.account !== 'string' || typeof input.stream !== 'string' ||
+        !ACCOUNT.test(input.account) || !STREAM.test(input.stream) ||
+        typeof input.engine !== 'string' || !Object.hasOwn(endpoints, input.engine)) return reply(response, 400);
+    const { account, stream, engine } = input;
+    if (checking) {
+      if (engine !== 'mediamtx' || !mediaStatus) return reply(response, 404);
+      const path = mediaPath(account, stream, engine);
+      if (!grants.authorize(engine, 'publish', path, credential)) return reply(response, 403);
+      const receiving = await mediaStatus.receiving(path);
+      if (!grants.authorize(engine, 'publish', path, credential)) return reply(response, 403);
+      return reply(response, 200, { receiving, ...endpoints[engine](path) });
+    }
+    const policy = await readAccount(account, credential);
+    if (!policy?.engines.has(engine)) return reply(response, 403);
+    if (request.method === 'DELETE') {
+      grants.revoke(account, engine, stream);
+      return reply(response, 204);
+    }
+    const grant = grants.issue(account, engine, stream, policy);
+    if (!grant) return reply(response, 409, { error: 'Stream limit reached' });
+    return reply(response, 200, { ...grant, ...endpoints[engine](grant.path),
+      ...(engine === 'mediamtx' && mediaStatus ? { encoderStatus: true } : {}) });
+  });
+
+  const callbacks = http(async (request, response) => {
+    if (request.method === 'POST' && request.url === '/internal/mediamtx/auth') {
+      const data = JSON.parse(await boundedText(request, MAX_REQUEST));
+      if (data?.action === 'api') {
+        return reply(response, mediaStatus && safeEqual(data.token || data.password, mediaStatus.token) ? 204 : 401);
+      }
+      if (data?.protocol !== 'webrtc' || !['publish', 'read'].includes(data.action) ||
+          typeof data.path !== 'string' || !MEDIA_PATH.test(data.path)) return reply(response, 401);
+      const grant = grants.authorize('mediamtx', data.action, data.path, data.token || data.password);
+      return grant ? reply(response, 200, { expireAt: new Date(grant.expires).toISOString() }) : reply(response, 401);
+    }
+    if (request.method === 'POST' && request.url === '/internal/nginx/publish') {
+      const data = new URLSearchParams(await boundedText(request, MAX_REQUEST));
+      const path = data.get('name') ?? '';
+      const grant = data.get('app') === 'ingest' && MEDIA_PATH.test(path) &&
+        grants.authorize('nginx', 'publish', path, data.get('mediaToken'));
+      return reply(response, grant ? 200 : 401);
+    }
+    if (request.method === 'GET' && request.url === '/internal/nginx/read') {
+      const original = request.headers['x-original-uri'];
+      const path = typeof original === 'string' && SEGMENT.exec(original)?.[2];
+      const grant = path && MEDIA_PATH.test(path) && grants.authorize('nginx', 'read', path, bearer(request));
+      return reply(response, grant ? 200 : 401);
+    }
+    return reply(response, 404);
+  });
+  return { control, callbacks };
+}
+
+function base(value, transport, loopback) {
+  const url = new URL(value);
+  const local = loopback && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if (url.username || url.password || url.search || url.hash ||
+      (url.protocol !== `${transport}s:` && !(local && url.protocol === `${transport}:`))) {
+    throw new Error('Invalid media base URL');
+  }
+  return url.href.replace(/\/$/, '');
+}
+
+function start(env) {
+  const signingKey = env.VWS_STREAMING_SIGNING_KEY;
+  if (!/^[a-f0-9]{64}$/i.test(signingKey ?? '')) throw new Error('Set a private 32-byte hex VWS_STREAMING_SIGNING_KEY');
+  const allowInsecureLoopback = env.VWS_ALLOW_INSECURE_LOOPBACK === '1';
+  const endpoints = {};
+  if (env.VWS_WEBRTC_URL) {
+    const webrtc = base(env.VWS_WEBRTC_URL, 'http', allowInsecureLoopback);
+    endpoints.mediamtx = path => ({ whipURL: `${webrtc}/${path}/whip`, whepURL: `${webrtc}/${path}/whep` });
+  }
+  if (env.VWS_RTMP_URL || env.VWS_SEGMENT_URL) {
+    const rtmp = base(env.VWS_RTMP_URL, 'rtmp', allowInsecureLoopback);
+    const http = base(env.VWS_SEGMENT_URL, 'http', allowInsecureLoopback);
+    endpoints.nginx = path => ({
+      rtmpServer: `${rtmp}/ingest`, streamKey: path,
+      hlsURL: `${http}/hls/${path}/index.m3u8`, dashURL: `${http}/dash/${path}/index.mpd`,
+    });
+  }
+  if (!Object.keys(endpoints).length) throw new Error('Enable at least one streaming engine');
+  const readAccount = accountReader({
+    crmURL: env.VWS_CRM_SETTINGS_URL, localFile: env.VWS_LOCAL_ACCOUNTS_FILE,
+    crmAccount: env.VWS_CRM_ACCOUNT, crmPolicyField: env.VWS_CRM_POLICY_FIELD || undefined, allowInsecureLoopback,
+  });
+  const key = Buffer.from(signingKey, 'hex');
+  const maxActive = env.VWS_MAX_ACTIVE_GRANTS === undefined ? 1000 : Number(env.VWS_MAX_ACTIVE_GRANTS);
+  const grants = openGrants(resolve(env.VWS_GRANTS_FILE || '.runtime/grants.json'), key, Date.now, maxActive);
+  const mediaStatus = endpoints.mediamtx ? mediaMTXStatus(env.VWS_MEDIAMTX_API_URL, key) : null;
+  const { control, callbacks } = streamingServers({ grants, readAccount, endpoints, mediaStatus });
+  const port = (value, fallback) => {
+    const number = value === undefined ? fallback : Number(value);
+    if (!Number.isInteger(number) || number < 1024 || number > 65535) throw new Error('Invalid service port');
+    return number;
+  };
+  const controlPort = port(env.VWS_CONTROL_PORT, 9490), callbackPort = port(env.VWS_CALLBACK_PORT, 9491);
+  if (controlPort === callbackPort) throw new Error('Control and callback ports must differ');
+  control.listen(controlPort, env.VWS_CONTROL_HOST || '127.0.0.1');
+  callbacks.listen(callbackPort, env.VWS_CALLBACK_HOST || '127.0.0.1');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) start(process.env);

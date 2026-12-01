@@ -1,0 +1,5 @@
+.env
+.runtime/
+.deploy/
+.git/
+node_modules/
