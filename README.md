@@ -143,6 +143,30 @@ limit (Compose defaults to 10) and separately monitor CPU, bandwidth and
 reader counts. A reduced limit does not forcibly disconnect existing grants;
 new paths are declined while capacity is exhausted.
 
+Optional managed MediaMTX capacity policy: add both `maxReaders` (1–16) and
+`maxIngressKbps` (128–8000) to a `streamingMedia` policy. A CRM operator may
+allow a plan and narrow individual accounts. The controller configures the
+exact MediaMTX path's reader limit before admission; the private Control API
+must be available. Existing allocations cannot be silently resized; change
+policy for a stopped/expired grant. This extension does not apply to nginx
+paths. To reserve aggregate capacity, set both `VWS_MAX_READER_SLOTS` and
+`VWS_MAX_RESERVED_KBPS`: each stream reserves `(1 + maxReaders) ×
+maxIngressKbps` (legacy estimates: 3 readers and 2000 kbps). These are admission
+reservations, not measured network usage or combined legacy/P2P accounting.
+
+The engine samples actual ingress counters every 10 seconds for managed
+policies; three consecutive samples above 125% of the requested ceiling are
+reported as a sustained overshoot, not automatically disconnected. Compatible
+Live Shopping clients negotiate a lower payload encoder ceiling, leaving headroom
+for protocol overhead. External encoders must be configured by their operator.
+`VWS_MEDIA_IDLE_CLEANUP=1` enables conservative cleanup after a stopped stream
+has been offline for at least 60 seconds or an unused grant has been idle for
+five minutes. A fresh engine sample and unchanged generation/activity are
+required. Failed retired-path cleanup is persisted and retried; never expose
+the private Control API or use this as a precise bitrate shaper. Keep both
+aggregate limits and underlying service-level CPU/memory constraints small
+until workload qualification. Existing deployments need no new settings.
+
 ## TLS, relay, and legacy signaling
 
 The Compose bindings are for local evaluation. On a server, terminate HTTPS for

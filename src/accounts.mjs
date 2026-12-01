@@ -13,7 +13,11 @@ export function accountPolicy(value) {
       typeof value.publicPlayback !== 'boolean') return null;
   const leaseSeconds = value.leaseSeconds ?? 900;
   if (!Number.isInteger(leaseSeconds) || leaseSeconds < 30 || leaseSeconds > 3600) return null;
-  return { engines: new Set(value.engines), maxStreams: value.maxStreams, publicPlayback: value.publicPlayback, leaseSeconds };
+  const hasCapacity = Object.hasOwn(value, 'maxReaders') || Object.hasOwn(value, 'maxIngressKbps');
+  if (hasCapacity && (!Number.isInteger(value.maxReaders) || value.maxReaders < 1 || value.maxReaders > 16 ||
+      !Number.isInteger(value.maxIngressKbps) || value.maxIngressKbps < 128 || value.maxIngressKbps > 8000)) return null;
+  return { engines: new Set(value.engines), maxStreams: value.maxStreams, publicPlayback: value.publicPlayback, leaseSeconds,
+    ...(hasCapacity ? { maxReaders: value.maxReaders, maxIngressKbps: value.maxIngressKbps } : {}) };
 }
 
 export async function boundedText(stream, limit) {

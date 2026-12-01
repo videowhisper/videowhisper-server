@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { ACCOUNT, accountReader, boundedText } from './accounts.mjs';
 import { MEDIA_PATH, mediaPath, openGrants, safeEqual, STREAM } from './grants.mjs';
 import { mediaMTXStatus } from './mediamtx.mjs';
+import { mediaCapacityObserver } from './capacity.mjs';
 
 const MAX_REQUEST = 4096;
 const BEARER = /^Bearer ([a-zA-Z0-9._~-]{16,512})$/i;
@@ -63,8 +64,10 @@ export function streamingServers({ grants, readAccount, endpoints, mediaStatus =
       grants.revoke(account, engine, stream);
       return reply(response, 204);
     }
+    if (policy.maxReaders !== undefined && (engine !== 'mediamtx' || !mediaStatus?.ensureReaders)) return reply(response, 503);
     const grant = grants.issue(account, engine, stream, policy);
     if (!grant) return reply(response, 409, { error: 'Stream limit reached' });
+    if (grant.maxReaders !== undefined) await mediaStatus.ensureReaders(grant.path, grant.maxReaders);
     return reply(response, 200, { ...grant, ...endpoints[engine](grant.path),
       ...(engine === 'mediamtx' && mediaStatus ? { encoderStatus: true } : {}) });
   });
@@ -78,6 +81,12 @@ export function streamingServers({ grants, readAccount, endpoints, mediaStatus =
       if (data?.protocol !== 'webrtc' || !['publish', 'read'].includes(data.action) ||
           typeof data.path !== 'string' || !MEDIA_PATH.test(data.path)) return reply(response, 401);
       const grant = grants.authorize('mediamtx', data.action, data.path, data.token || data.password);
+      if (grant?.maxReaders !== undefined) {
+        if (!mediaStatus?.ensureReaders) return reply(response, 401);
+        await mediaStatus.ensureReaders(data.path, grant.maxReaders);
+        // The asynchronous API check must not allow a revoked credential.
+        if (!grants.authorize('mediamtx', data.action, data.path, data.token || data.password)) return reply(response, 401);
+      }
       return grant ? reply(response, 200, { expireAt: new Date(grant.expires).toISOString() }) : reply(response, 401);
     }
     if (request.method === 'POST' && request.url === '/internal/nginx/publish') {
@@ -132,8 +141,11 @@ function start(env) {
   });
   const key = Buffer.from(signingKey, 'hex');
   const maxActive = env.VWS_MAX_ACTIVE_GRANTS === undefined ? 1000 : Number(env.VWS_MAX_ACTIVE_GRANTS);
-  const grants = openGrants(resolve(env.VWS_GRANTS_FILE || '.runtime/grants.json'), key, Date.now, maxActive);
+  const reserveBudget = Boolean(env.VWS_MAX_READER_SLOTS || env.VWS_MAX_RESERVED_KBPS);
+  const grants = openGrants(resolve(env.VWS_GRANTS_FILE || '.runtime/grants.json'), key, Date.now, maxActive,
+    reserveBudget ? {maxReaderSlots:Number(env.VWS_MAX_READER_SLOTS),maxReservedKbps:Number(env.VWS_MAX_RESERVED_KBPS)} : null);
   const mediaStatus = endpoints.mediamtx ? mediaMTXStatus(env.VWS_MEDIAMTX_API_URL, key) : null;
+  if ((reserveBudget || env.VWS_MEDIA_IDLE_CLEANUP === '1') && !mediaStatus) throw new Error('Managed media limits require the private control API');
   const { control, callbacks } = streamingServers({ grants, readAccount, endpoints, mediaStatus });
   const port = (value, fallback) => {
     const number = value === undefined ? fallback : Number(value);
@@ -144,6 +156,14 @@ function start(env) {
   if (controlPort === callbackPort) throw new Error('Control and callback ports must differ');
   control.listen(controlPort, env.VWS_CONTROL_HOST || '127.0.0.1');
   callbacks.listen(callbackPort, env.VWS_CALLBACK_HOST || '127.0.0.1');
+  if (mediaStatus) {
+    const review = mediaCapacityObserver({grants,mediaStatus,cleanup:env.VWS_MEDIA_IDLE_CLEANUP === '1',
+      report: result => { if(result.sustainedOvershoots || result.expiredOnline || result.idleRevoked || result.configCleanupPending) console.log(JSON.stringify({mediaCapacity:result})); }});
+    setInterval(() => {
+      if (reserveBudget || env.VWS_MEDIA_IDLE_CLEANUP === '1' || grants.retiredConfigs().length || grants.snapshot().some(g=>g.maxReaders!==undefined))
+        review().catch(() => console.warn('Managed media capacity observation unavailable'));
+    },10000).unref();
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) start(process.env);

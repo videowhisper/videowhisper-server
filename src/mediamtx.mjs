@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedText } from './accounts.mjs';
+import { MEDIA_PATH } from './grants.mjs';
 
 const MAX_STATUS_BYTES = 64 * 1024;
 
@@ -14,9 +15,11 @@ export function mediaMTXStatus(value, signingKey) {
   }
   const token = createHmac('sha256', signingKey).update('videowhisper-mediamtx-control-v1').digest('base64url');
 
-  async function sample(url) {
+  async function call(url, method = 'GET', body) {
     const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      method,
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...(body ? {'Content-Type':'application/json'} : {}) },
+      ...(body ? {body:JSON.stringify(body)} : {}),
       redirect: 'error',
       signal: AbortSignal.timeout(1500),
     });
@@ -28,13 +31,60 @@ export function mediaMTXStatus(value, signingKey) {
       await response.body?.cancel();
       throw new Error('MediaMTX status unavailable');
     }
-    return JSON.parse(await boundedText(response.body, MAX_STATUS_BYTES));
+    const text = await boundedText(response.body, MAX_STATUS_BYTES);
+    return text ? JSON.parse(text) : true;
+  }
+  const sample = url => call(url);
+  function pathName(path) {
+    if (!MEDIA_PATH.test(path) || !path.startsWith('m-')) throw new Error('Invalid managed media path');
+    return encodeURIComponent(path);
+  }
+  const pathURL = path => new URL(`/v3/paths/get/${pathName(path)}`, endpoint);
+  const configURL = (path, action) => new URL(`/v3/config/paths/${action}/${pathName(path)}`, endpoint);
+  const idle = state => !state || (!state.online && Array.isArray(state.readers) && state.readers.length === 0 && !state.source);
+  const locks = new Map();
+  async function locked(path, action) {
+    const previous = locks.get(path) || Promise.resolve();
+    const work = previous.catch(()=>{}).then(action);
+    locks.set(path, work);
+    try { return await work; } finally { if (locks.get(path) === work) locks.delete(path); }
   }
 
   return {
     token,
+    async ensureReaders(path, readers) {
+      if (!Number.isInteger(readers) || readers < 1 || readers > 16) throw new Error('Invalid viewer cap');
+      return locked(path, async () => {
+        const get = () => sample(configURL(path,'get'));
+        const config = await get();
+        if (config?.name === path && config.maxReaders === readers) return true;
+        if (config && config.name !== path) throw new Error('Unexpected media path configuration');
+        if (config && !idle(await sample(pathURL(path)))) throw new Error('Active path cannot be reconfigured');
+        if (!config) await call(configURL(path,'add'),'POST',{maxReaders:readers,overridePublisher:false,record:false});
+        else await call(configURL(path,'patch'),'PATCH',{maxReaders:readers});
+        const verified = await get();
+        if (verified?.name !== path || verified.maxReaders !== readers) throw new Error('Viewer cap not installed');
+        return true;
+      });
+    },
+    async paths() {
+      const state = await sample(new URL('/v3/paths/list',endpoint));
+      if (!state || !Array.isArray(state.items) || state.itemCount !== state.items.length || state.items.length > 100) throw new Error('Incomplete media path sample');
+      return state.items;
+    },
+    async path(path) { return sample(pathURL(path)); },
+    async dropIdleConfig(path, readers, stillInactive) {
+      return locked(path, async () => {
+        if (!stillInactive() || !idle(await sample(pathURL(path)))) return false;
+        const config = await sample(configURL(path,'get'));
+        if (!config) return true;
+        if (config.name !== path || config.maxReaders !== readers || !stillInactive()) return false;
+        await call(configURL(path,'delete'),'DELETE');
+        return true;
+      });
+    },
     async receiving(path) {
-      const url = new URL(`/v3/paths/get/${encodeURIComponent(path)}`, endpoint);
+      const url = pathURL(path);
       const first = await sample(url);
       if (first?.name !== path || first.online !== true || first.source?.type !== 'webRTCSession' ||
           !first.source.id || !Number.isSafeInteger(first.inboundBytes)) return false;

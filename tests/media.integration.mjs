@@ -10,12 +10,19 @@ const control = 'http://127.0.0.1:9490/v1/streams';
 const authority = { Authorization: `Bearer ${accountToken}`, 'Content-Type': 'application/json' };
 const account = process.env.VWS_LAB_ACCOUNT || 'demo.example';
 const checkExpiry = process.env.VWS_LAB_EXPECT_EXPIRY === '1';
+const checkCapacity = process.env.VWS_LAB_EXPECT_CAPACITY === '1';
+const checkCleanup = process.env.VWS_LAB_EXPECT_IDLE_CLEANUP === '1';
 const request = JSON.stringify({ account, engine: 'mediamtx', stream: 'browser-fixture' });
 const issued = await fetch(control, { method: 'POST', headers: authority, body: request });
 assert.equal(issued.status, 200);
 const stream = await issued.json();
 assert.equal(stream.publicPlayback, true);
 assert.equal(stream.encoderStatus, true);
+if (checkCapacity) {
+  assert.equal(stream.maxReaders,1);
+  assert.equal(stream.maxIngressKbps,1000);
+  assert.equal((await fetch(control,{method:'POST',headers:authority,body:JSON.stringify({account,engine:'mediamtx',stream:'second-fixture'})})).status,409);
+}
 async function encoderStatus(token, body = request) {
   return fetch(control + '/status', {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body,
@@ -40,7 +47,8 @@ try {
   });
   const host = await browser.newPage();
   const guest = await browser.newPage();
-  for (const page of [host, guest]) {
+  const extraGuest = checkCapacity ? await browser.newPage() : null;
+  for (const page of [host, guest,...(extraGuest?[extraGuest]:[])]) {
     await page.goto('http://127.0.0.1:9488');
     await page.evaluate(() => {
       window.connect = async (url, token, publishing) => {
@@ -145,6 +153,11 @@ try {
   }
   assert.equal(playbackStatus, 201);
   const [encoded, decoded] = await Promise.all([advancing(host), advancing(guest)]);
+  if (checkCapacity) {
+    const denied = await extraGuest.evaluate(url=>window.connect(url,null,false),stream.whepURL);
+    assert.ok(denied >= 400 && denied < 600, 'honor the exact one-reader cap');
+    await advancing(guest);
+  }
   if (checkExpiry) {
     const waitMs = Date.parse(stream.expiresAt) - Date.now();
     assert.ok(waitMs > 0 && waitMs < 35000, 'Use an isolated account with a 30-second lease');
@@ -155,15 +168,22 @@ try {
     assert.equal(await host.evaluate(data => window.connect(data.whipURL, data.publishToken, true), stream), 401);
     console.log(JSON.stringify({ encoded, decoded, expired: true }));
   } else {
+    if(checkCleanup) await new Promise(resolve=>setTimeout(resolve,12000));
     const guestDelete = await guest.evaluate(() => window.finish());
+    if (checkCapacity) {
+      assert.equal(await extraGuest.evaluate(url=>window.connect(url,null,false),stream.whepURL),201);
+      await advancing(extraGuest);
+      assert.ok([200,204].includes(await extraGuest.evaluate(()=>window.finish())));
+    }
     const hostDelete = await host.evaluate(() => window.finish());
     assert.ok([200, 204].includes(guestDelete));
     assert.ok([200, 204].includes(hostDelete));
     assert.equal((await (await encoderStatus(stream.publishToken)).json()).receiving, false);
-    assert.equal((await fetch(control, { method: 'DELETE', headers: authority, body: request })).status, 204);
+    if(checkCleanup) await new Promise(resolve=>setTimeout(resolve,75000));
+    else assert.equal((await fetch(control, { method: 'DELETE', headers: authority, body: request })).status, 204);
     assert.equal((await encoderStatus(stream.publishToken)).status, 403);
     assert.equal(await host.evaluate(data => window.connect(data.whipURL, data.publishToken, true), stream), 401);
-    console.log(JSON.stringify({ encoded, decoded, guestDelete, hostDelete, revoked: true }));
+    console.log(JSON.stringify({ encoded, decoded, guestDelete, hostDelete, revoked: true, oneReaderLimit:checkCapacity, autoIdleCleanup:checkCleanup }));
   }
 } finally {
   await browser?.close();
