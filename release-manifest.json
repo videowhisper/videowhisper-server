@@ -1,6 +1,6 @@
 {
   "edition": "free",
-  "release": "0.1.0-rc.8",
+  "release": "0.1.0-rc.9",
   "files": {
     ".dockerignore": "902a8a70cf9ab582e30649173474d7d2a7e96a01fe72718dde3a5eba42283c72",
     ".gitignore": "0de326622bac843aaa12b30398e44bce73a2e64f22a11d2e6c11e8131b1ed18d",
@@ -8,7 +8,7 @@
     "README.md": "cc222b1dde56c4dee4cf2c43307af130ed258d458f256d0716031d1e0939785a",
     "SECURITY.md": "bf89857950e7f4a27aeb3c907c8434eca285d7d301aa18523294499c4ab09849",
     "compose.yml": "60e7fdbbab6b656e5b1641c90ad64c44e55eab50fe6f56f60edda47aebbd5487",
-    "core.json": "31065bf561afb1af7c04ddbad0a9e003e975b8c70608b8fa68c88deaf93f1f4f",
+    "core.json": "fcb3e7b2bd75f8e4399bf69aa611671e2eeea54a9e7adfe669e550158b659441",
     "package.json": "7f930ac4ccc281d95b976885b35053e7cfe11469547e474f5b58e3e9772a9bd3",
     "deploy/Dockerfile.control": "bf0d654c599328dcfac6dede83f16e1314520fb1fa03e1d15cdcd8ebedccb54b",
     "deploy/Dockerfile.nginx": "ab466254f5b608552eaee6405d91b9675175f3f7ace7bac92eab96b9497a0f95",
