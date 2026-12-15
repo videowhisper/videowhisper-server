@@ -29,8 +29,14 @@ export function openGrants(file, signingKey, now = Date.now, maxActive = MAX_GRA
   }
   if (saved.retired !== undefined && (!Array.isArray(saved.retired) || saved.retired.length > MAX_GRANTS ||
       !saved.retired.every(g=>MEDIA_PATH.test(g.path) && g.path.startsWith('m-') && Number.isInteger(g.maxReaders) && g.maxReaders>=1 && g.maxReaders<=16))) throw new Error('Invalid retired path store');
+  if (saved.hardStops !== undefined && (!Array.isArray(saved.hardStops) || saved.hardStops.length > MAX_GRANTS ||
+      !saved.hardStops.every(g => g && typeof g.account === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/.test(g.account) && MEDIA_PATH.test(g.path) &&
+        g.path === mediaPath(g.account, g.path.slice(27), 'mediamtx') && /^[a-f0-9-]{36}$/.test(g.generation) && Number.isInteger(g.readers) && g.readers >= 1 && g.readers <= 16 &&
+        Number.isInteger(g.kbps) && g.kbps >= 256 && g.kbps <= 136000))) throw new Error('Invalid pending media stop store');
   let records = new Map(saved.grants.map(grant => [grant.path, grant]));
   let retired = new Map((saved.retired ?? []).map(item=>[item.path,item]));
+  let hardStops = new Map((saved.hardStops ?? []).map(item => [item.path,item]));
+  if (hardStops.size !== (saved.hardStops ?? []).length || [...hardStops.keys()].some(path => records.has(path))) throw Error('Conflicting pending media stop');
   if ([...records.values()].filter(g=>g.engine==='mediamtx' && g.maxReaders!==undefined).length + retired.size > MAX_GRANTS) throw Error('Managed path store exceeds bounded capacity');
   const touched = new Map([...records].map(([path]) => [path, now()]));
   const reservation = grant => ({ readers: grant.maxReaders ?? 3, kbps: (1 + (grant.maxReaders ?? 3)) * (grant.maxIngressKbps ?? 2000) });
@@ -39,13 +45,14 @@ export function openGrants(file, signingKey, now = Date.now, maxActive = MAX_GRA
     if (next.size>MAX_GRANTS) throw Error('Retired media path cleanup required');
   }
 
-  function commit(next, nextRetired = retired) {
+  function commit(next, nextRetired = retired, nextHardStops = hardStops) {
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {
-      writeFileSync(temporary, JSON.stringify({ version: 1, grants: [...next.values()], retired:[...nextRetired.values()] }), { flag: 'wx', mode: 0o600, flush: true });
+      writeFileSync(temporary, JSON.stringify({ version: 1, grants: [...next.values()], retired:[...nextRetired.values()], ...(nextHardStops.size ? {hardStops:[...nextHardStops.values()]} : {}) }), { flag: 'wx', mode: 0o600, flush: true });
       renameSync(temporary, file);
       records = next;
       retired = nextRetired;
+      hardStops = nextHardStops;
       for (const path of touched.keys()) if (!records.has(path)) touched.delete(path);
     } finally {
       rmSync(temporary, { force: true });
@@ -64,21 +71,25 @@ export function openGrants(file, signingKey, now = Date.now, maxActive = MAX_GRA
   }
 
   return {
-    issue(account, engine, stream, policy) {
+    issue(account, engine, stream, policy, deadline = Infinity) {
+      if (deadline <= now()) return null;
       const path = mediaPath(account, stream, engine);
+      if (hardStops.has(path)) return null;
       const active = new Map([...records].filter(([, grant]) => grant.expires > now()));
       const nextRetired=new Map(retired);
       for (const [oldPath,old] of records) if (!active.has(oldPath) && oldPath!==path) retire(nextRetired,old);
       const prior = active.get(path);
+      if (prior?.expires > deadline) return null;
       if (!prior) {
-        const count = [...active.values()].filter(grant => grant.account === account).length;
-        if (count >= policy.maxStreams || active.size >= maxActive) return null;
+        const closing = [...hardStops.values()];
+        const count = [...active.values(), ...closing].filter(grant => grant.account === account).length;
+        if (count >= policy.maxStreams || active.size + closing.length >= maxActive) return null;
         // Reserve room for every active managed configuration to retire,
         // so a full cleanup queue can never prevent an authorized revoke.
         if (engine==='mediamtx' && policy.maxReaders!==undefined && !nextRetired.has(path) &&
             nextRetired.size+[...active.values()].filter(g=>g.engine==='mediamtx'&&g.maxReaders!==undefined).length>=MAX_GRANTS) return null;
         if (capacity) {
-          const used = [...active.values(), policy].map(reservation).reduce((a,b) => ({readers:a.readers+b.readers,kbps:a.kbps+b.kbps}),{readers:0,kbps:0});
+          const used = [...[...active.values(), policy].map(reservation), ...closing].reduce((a,b) => ({readers:a.readers+b.readers,kbps:a.kbps+b.kbps}),{readers:0,kbps:0});
           if (used.readers > capacity.maxReaderSlots || used.kbps > capacity.maxReservedKbps) return null;
         }
       }
@@ -94,7 +105,7 @@ export function openGrants(file, signingKey, now = Date.now, maxActive = MAX_GRA
       if (!grant || grant.publicPlayback !== policy.publicPlayback) {
         grant = {
           path, account, engine, publicPlayback: policy.publicPlayback,
-          issuedAt: now(), expires: now() + 1000 * policy.leaseSeconds, generation: randomUUID(),
+          issuedAt: now(), expires: Math.min(deadline, now() + 1000 * policy.leaseSeconds), generation: randomUUID(),
           ...(policy.maxReaders === undefined ? {} : { maxReaders: policy.maxReaders, maxIngressKbps: policy.maxIngressKbps }),
         };
         active.set(path, grant);
@@ -119,6 +130,27 @@ export function openGrants(file, signingKey, now = Date.now, maxActive = MAX_GRA
       next.delete(path);
       commit(next,nextRetired);
       touched.delete(path);
+    },
+
+    // Atomically revoke admission and remember the bounded, exact generation
+    // until the media engine confirms its sessions have stopped. Failed
+    // cleanup or a controller restart cannot reissue the same path early.
+    beginHardStop(account, stream) {
+      const path = mediaPath(account, stream, 'mediamtx');
+      if (hardStops.has(path)) return hardStops.get(path).account === account ? { ...hardStops.get(path) } : null;
+      const grant = records.get(path);
+      if (!grant || grant.account !== account || grant.engine !== 'mediamtx') return null;
+      if (hardStops.size >= MAX_GRANTS) throw Error('Pending media stop cleanup required');
+      const item = {path, account, generation:grant.generation, ...reservation(grant)};
+      const next = new Map(records), nextRetired = new Map(retired), nextHardStops = new Map(hardStops);
+      retire(nextRetired, grant); next.delete(path); nextHardStops.set(path,item);
+      commit(next,nextRetired,nextHardStops); touched.delete(path);
+      return {...item};
+    },
+    pendingHardStops() { return [...hardStops.values()].map(item => ({...item})); },
+    finishHardStop(path, generation) {
+      if (records.has(path) || hardStops.get(path)?.generation !== generation) return false;
+      const next = new Map(hardStops); next.delete(path); commit(records,retired,next); return true;
     },
 
     authorize(engine, scope, path, supplied) {

@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { accountReader } from '../src/accounts.mjs';
-import { openGrants } from '../src/grants.mjs';
+import { mediaPath, openGrants } from '../src/grants.mjs';
+import { mediaMTXStatus } from '../src/mediamtx.mjs';
+import { createServer } from 'node:http';
 import { streamingServers } from '../src/server.mjs';
 
 const account = 'demo.example';
@@ -125,4 +127,76 @@ test('account sessions isolate actions, engines and paths, survive restart, and 
   clock += 60_001;
   assert.equal((await rtmp(n.path, n.publishToken)).status, 401);
   assert.equal((await auth('read', guest.path)).status, 401);
+});
+
+test('conference grants are bounded to the requested private room deadline and stop their exact media path', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'vws-conference-grant-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const grants = openGrants(join(directory, 'grants.json'), Buffer.alloc(32, 4));
+  const closed = [];
+  const { control } = streamingServers({
+    grants,
+    readAccount: name => ({ ...policy, engines: new Set(policy.engines), publicPlayback: name === 'guest.example' }),
+    endpoints: { mediamtx: path => ({ media: path }) },
+    mediaStatus: { closeWebRTC: path => { closed.push(path); } },
+  });
+  control.listen(0, '127.0.0.1');
+  await once(control, 'listening');
+  t.after(() => new Promise(resolve => control.close(resolve)));
+  const request = (method, body) => fetch('http://127.0.0.1:' + control.address().port + '/v1/streams', {
+    method, headers: { Authorization: 'Bearer ' + credential },
+    body: JSON.stringify({ account, engine: 'mediamtx', stream: 'conference-test', ...body }),
+  });
+  const end = Date.now() + 15000;
+  assert.equal((await request('POST', { leaseEndsAt: end, account: 'guest.example' })).status, 403);
+  assert.equal((await request('POST', { leaseEndsAt: Date.now() - 1 })).status, 400);
+  const response = await request('POST', { leaseEndsAt: end });
+  assert.equal(response.status, 200);
+  const grant = await response.json();
+  assert.equal(Date.parse(grant.expiresAt), end);
+  assert.equal(grant.conferenceLease, 1);
+  assert.equal((await request('DELETE', { hardStop: true })).status, 204);
+  assert.deepEqual(closed, [grant.path]);
+  assert.equal(grants.authorize('mediamtx', 'read', grant.path, grant.playbackToken), null);
+});
+
+test('hard stop reserves capacity until confirmed and survives controller/API failure', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'vws-stop-recovery-'));
+  t.after(() => rm(directory, { recursive:true, force:true }));
+  const file=join(directory,'grants.json'), key=Buffer.alloc(32,7);
+  const open=()=>openGrants(file,key,Date.now,1,{maxReaderSlots:2,maxReservedKbps:3000});
+  const selected={...policy, engines:new Set(policy.engines),maxStreams:1,maxReaders:2,maxIngressKbps:1000};
+  let g=open();const grant=g.issue(account,'mediamtx','stop-me',selected);assert.ok(grant);
+  const item=g.beginHardStop(account,'stop-me');assert.equal(item.path,grant.path);
+  assert.equal(g.authorize('mediamtx','read',grant.path,grant.playbackToken),null);
+  assert.equal(g.issue(account,'mediamtx','stop-me',selected),null);
+  assert.equal(g.issue('other.example','mediamtx','another',selected),null);
+  g=open();assert.deepEqual(g.pendingHardStops(),[item]);assert.equal(g.finishHardStop(item.path,'wrong'),false);
+  let fail=true,calls=0;
+  const {control,recoverHardStops}=streamingServers({grants:g,readAccount:()=>selected,endpoints:{mediamtx:path=>({media:path})},mediaStatus:{closeWebRTC:async path=>{assert.equal(path,item.path);calls++;if(fail)throw Error('offline');},ensureReaders:async()=>true}});
+  control.listen(0,'127.0.0.1');await once(control,'listening');t.after(()=>new Promise(r=>control.close(r)));
+  const req=(method,stream,extra={})=>fetch('http://127.0.0.1:'+control.address().port+'/v1/streams',{method,headers:{Authorization:'Bearer '+credential},body:JSON.stringify({account,engine:'mediamtx',stream,...extra})});
+  assert.equal((await req('DELETE','stop-me',{hardStop:true})).status,503);
+  assert.equal((await req('POST','stop-me')).status,409);
+  assert.equal(open().pendingHardStops().length,1);
+  fail=false;await recoverHardStops();assert.equal(calls,2);assert.equal(open().pendingHardStops().length,0);
+  const next=await req('POST','stop-me');assert.equal(next.status,200);assert.notEqual((await next.json()).publishToken,grant.publishToken);
+});
+
+test('private MediaMTX stop checks negotiating sessions, exact path only, and rejects incomplete inventory', async t => {
+  const path=mediaPath(account,'closing','mediamtx'),other=mediaPath(account,'other','mediamtx');
+  const id='12345678-2222-4222-8222-123456789012', late='12345678-3333-4333-8333-123456789013', foreign='12345678-4444-4444-8444-123456789014';
+  let listCalls=0,partial=false;const kicked=[];
+  const server=createServer((req,res)=>{
+    res.setHeader('content-type','application/json');
+    if(req.url.startsWith('/v3/webrtc/sessions/list')){
+      listCalls++;const candidates=[{id:foreign,path:other,peerConnectionEstablished:true},{id,path,peerConnectionEstablished:false},...(listCalls>=2?[{id:late,path,peerConnectionEstablished:false}]:[])].filter(x=>!kicked.includes(x.id));
+      res.end(JSON.stringify({itemCount:candidates.length+(partial?1:0),items:candidates,pageCount:1}));return;
+    }
+    if(req.method==='POST'&&req.url.startsWith('/v3/webrtc/sessions/kick/')){kicked.push(req.url.split('/').pop());res.end('{}');return;}
+    res.statusCode=404;res.end('{}');
+  });server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+  const media=mediaMTXStatus('http://127.0.0.1:'+server.address().port+'/',Buffer.alloc(32,9));
+  await media.closeWebRTC(path);assert.deepEqual(kicked,[id,late]);assert(!kicked.includes(foreign));
+  partial=true;await assert.rejects(media.closeWebRTC(path),/Incomplete media session/);
 });

@@ -5,6 +5,7 @@ import { ACCOUNT, accountReader, boundedText } from './accounts.mjs';
 import { MEDIA_PATH, mediaPath, openGrants, safeEqual, STREAM } from './grants.mjs';
 import { mediaMTXStatus } from './mediamtx.mjs';
 import { mediaCapacityObserver } from './capacity.mjs';
+import { WEBINAR_PATH, webinarAuthorizer } from './webinars.mjs';
 
 const MAX_REQUEST = 4096;
 const BEARER = /^Bearer ([a-zA-Z0-9._~-]{16,512})$/i;
@@ -38,7 +39,33 @@ function http(handler) {
   return createServer({ headersTimeout: 5000, requestTimeout: 8000, maxHeaderSize: 8192 }, handle(handler));
 }
 
-export function streamingServers({ grants, readAccount, endpoints, mediaStatus = null }) {
+export function streamingServers({ grants, readAccount, endpoints, mediaStatus = null, authorizeWebinar = null }) {
+  const stopping = new Map();
+  function finishStop(item) {
+    if (stopping.has(item.path)) return stopping.get(item.path);
+    const work = (async () => {
+      await mediaStatus.closeWebRTC(item.path);
+      if (!grants.finishHardStop(item.path, item.generation)) throw Error('Media stop state changed');
+    })();
+    stopping.set(item.path, work);
+    work.finally(() => { if (stopping.get(item.path) === work) stopping.delete(item.path); }).catch(() => {});
+    return work;
+  }
+  let recovering = false, recoveryOffset = 0;
+  async function recoverHardStops() {
+    if (recovering || !mediaStatus?.closeWebRTC) return;
+    recovering = true;
+    try {
+      const pending = grants.pendingHardStops();
+      if (!pending.length) { recoveryOffset = 0; return; }
+      const selected = Math.min(4, pending.length);
+      const start = recoveryOffset % pending.length;
+      recoveryOffset = (start + selected) % pending.length;
+      for (const item of Array.from({length: selected}, (_, index) => pending[(start + index) % pending.length])) {
+        try { await finishStop(item); } catch { /* Persist for the next bounded retry. */ }
+      }
+    } finally { recovering = false; }
+  }
   const control = http(async (request, response) => {
     if (request.method === 'GET' && request.url === '/health') return reply(response, 200, { status: 'ok' });
     const checking = request.method === 'POST' && request.url === '/v1/streams/status';
@@ -50,6 +77,9 @@ export function streamingServers({ grants, readAccount, endpoints, mediaStatus =
         !ACCOUNT.test(input.account) || !STREAM.test(input.stream) ||
         typeof input.engine !== 'string' || !Object.hasOwn(endpoints, input.engine)) return reply(response, 400);
     const { account, stream, engine } = input;
+    const deadline = input.leaseEndsAt;
+    if (deadline !== undefined && (!Number.isSafeInteger(deadline) || deadline <= Date.now() ||
+        deadline > Date.now() + 3600000 || request.method !== 'POST' || checking)) return reply(response, 400);
     if (checking) {
       if (engine !== 'mediamtx' || !mediaStatus) return reply(response, 404);
       const path = mediaPath(account, stream, engine);
@@ -61,14 +91,20 @@ export function streamingServers({ grants, readAccount, endpoints, mediaStatus =
     const policy = await readAccount(account, credential);
     if (!policy?.engines.has(engine)) return reply(response, 403);
     if (request.method === 'DELETE') {
-      grants.revoke(account, engine, stream);
+      if (input.hardStop === true && engine === 'mediamtx') {
+        if (!mediaStatus?.closeWebRTC) return reply(response, 503);
+        const item = grants.beginHardStop(account, stream);
+        if (item) await finishStop(item);
+      } else grants.revoke(account, engine, stream);
       return reply(response, 204);
     }
+    if (deadline !== undefined && (policy.publicPlayback || (engine === 'mediamtx' && !mediaStatus?.closeWebRTC))) return reply(response, 403);
     if (policy.maxReaders !== undefined && (engine !== 'mediamtx' || !mediaStatus?.ensureReaders)) return reply(response, 503);
-    const grant = grants.issue(account, engine, stream, policy);
+    const grant = grants.issue(account, engine, stream, policy, deadline);
     if (!grant) return reply(response, 409, { error: 'Stream limit reached' });
     if (grant.maxReaders !== undefined) await mediaStatus.ensureReaders(grant.path, grant.maxReaders);
     return reply(response, 200, { ...grant, ...endpoints[engine](grant.path),
+      ...(deadline === undefined ? {} : { conferenceLease: 1 }),
       ...(engine === 'mediamtx' && mediaStatus ? { encoderStatus: true } : {}) });
   });
 
@@ -77,6 +113,10 @@ export function streamingServers({ grants, readAccount, endpoints, mediaStatus =
       const data = JSON.parse(await boundedText(request, MAX_REQUEST));
       if (data?.action === 'api') {
         return reply(response, mediaStatus && safeEqual(data.token || data.password, mediaStatus.token) ? 204 : 401);
+      }
+      if (typeof data?.path === 'string' && WEBINAR_PATH.test(data.path)) {
+        const webinar = await authorizeWebinar?.(data);
+        return webinar ? reply(response, 200, webinar) : reply(response, 401);
       }
       if (data?.protocol !== 'webrtc' || !['publish', 'read'].includes(data.action) ||
           typeof data.path !== 'string' || !MEDIA_PATH.test(data.path)) return reply(response, 401);
@@ -104,7 +144,7 @@ export function streamingServers({ grants, readAccount, endpoints, mediaStatus =
     }
     return reply(response, 404);
   });
-  return { control, callbacks };
+  return { control, callbacks, recoverHardStops };
 }
 
 function base(value, transport, loopback) {
@@ -146,7 +186,9 @@ function start(env) {
     reserveBudget ? {maxReaderSlots:Number(env.VWS_MAX_READER_SLOTS),maxReservedKbps:Number(env.VWS_MAX_RESERVED_KBPS)} : null);
   const mediaStatus = endpoints.mediamtx ? mediaMTXStatus(env.VWS_MEDIAMTX_API_URL, key) : null;
   if ((reserveBudget || env.VWS_MEDIA_IDLE_CLEANUP === '1') && !mediaStatus) throw new Error('Managed media limits require the private control API');
-  const { control, callbacks } = streamingServers({ grants, readAccount, endpoints, mediaStatus });
+  const authorizeWebinar = endpoints.mediamtx ?
+    webinarAuthorizer(env.VWS_WEBINAR_CALLBACK_URL, { allowInsecureLoopback }) : null;
+  const { control, callbacks, recoverHardStops } = streamingServers({ grants, readAccount, endpoints, mediaStatus, authorizeWebinar });
   const port = (value, fallback) => {
     const number = value === undefined ? fallback : Number(value);
     if (!Number.isInteger(number) || number < 1024 || number > 65535) throw new Error('Invalid service port');
@@ -157,10 +199,13 @@ function start(env) {
   control.listen(controlPort, env.VWS_CONTROL_HOST || '127.0.0.1');
   callbacks.listen(callbackPort, env.VWS_CALLBACK_HOST || '127.0.0.1');
   if (mediaStatus) {
+    // Independent of the optional capacity observer; a pending stop must
+    // survive controller restarts and transient private API failure.
+    setInterval(() => { if (grants.pendingHardStops().length) void recoverHardStops().catch(() => console.warn('Managed media stop recovery unavailable')); }, 10000).unref();
     const review = mediaCapacityObserver({grants,mediaStatus,cleanup:env.VWS_MEDIA_IDLE_CLEANUP === '1',
-      report: result => { if(result.sustainedOvershoots || result.expiredOnline || result.idleRevoked || result.configCleanupPending) console.log(JSON.stringify({mediaCapacity:result})); }});
+      report: result => { if(result.sustainedOvershoots || result.expiredOnline || result.idleRevoked || result.configCleanupPending || result.hardStopPending) console.log(JSON.stringify({mediaCapacity:result})); }});
     setInterval(() => {
-      if (reserveBudget || env.VWS_MEDIA_IDLE_CLEANUP === '1' || grants.retiredConfigs().length || grants.snapshot().some(g=>g.maxReaders!==undefined))
+      if (reserveBudget || env.VWS_MEDIA_IDLE_CLEANUP === '1' || grants.retiredConfigs().length || grants.pendingHardStops().length || grants.snapshot().some(g=>g.maxReaders!==undefined))
         review().catch(() => console.warn('Managed media capacity observation unavailable'));
     },10000).unref();
   }

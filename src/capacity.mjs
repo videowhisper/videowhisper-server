@@ -15,6 +15,9 @@ export function mediaCapacityObserver({ grants, mediaStatus, now = Date.now, cle
       const rows = grants.snapshot().filter(g => g.engine === 'mediamtx');
       const paths = new Map((await mediaStatus.paths()).filter(p => MEDIA_PATH.test(p.name)).map(p=>[p.name,p]));
       const result = { activeGrants:0, readerSlots:0, reservedKbps:0, sustainedOvershoots:0, expiredOnline:0, idleRevoked:0, configCleanupPending:0 };
+      const closing = grants.pendingHardStops();
+      result.hardStopPending = closing.length;
+      for (const stop of closing) { result.readerSlots += stop.readers; result.reservedKbps += stop.kbps; }
       for (const grant of rows) {
         const { path, generation, lastAuthorizedAt } = grant;
         const state = paths.get(path);

@@ -73,6 +73,28 @@ export function mediaMTXStatus(value, signingKey) {
       return state.items;
     },
     async path(path) { return sample(pathURL(path)); },
+    async closeWebRTC(path) {
+      return locked(path, async () => {
+        const subjects = async () => {
+          pathName(path);
+          // Session inventory includes peers while negotiating, not only
+          // the established source/readers on the path. Do not interpret
+          // a partial/paginated inventory as proof of a completed stop.
+          const current = await sample(new URL('/v3/webrtc/sessions/list?itemsPerPage=100',endpoint));
+          if (!current || !Array.isArray(current.items) || current.itemCount !== current.items.length || current.items.length > 100) throw Error('Incomplete media session snapshot');
+          return current.items.filter(peer => peer.path === path);
+        };
+        for (let attempt = 0; attempt < 2; ++attempt) {
+          const peers = await subjects();
+          if (peers.some(peer => !/^[a-f0-9-]{36}$/.test(peer.id ?? '')) || peers.length > 17) throw new Error('Invalid or excessive media session scope');
+          // Only the exact already revoked path. Sample twice even if the
+          // first list is empty, allowing a bounded negotiation grace.
+          if (peers.length) await Promise.all(peers.map(({id}) => call(new URL('/v3/webrtc/sessions/kick/' + id, endpoint), 'POST')));
+          await delay(350);
+        }
+        if ((await subjects()).length) throw new Error('Media path still has connected peers');
+      });
+    },
     async dropIdleConfig(path, readers, stillInactive) {
       return locked(path, async () => {
         if (!stillInactive() || !idle(await sample(pathURL(path)))) return false;

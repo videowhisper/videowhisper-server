@@ -11,11 +11,11 @@ const allowlist = [
   'deploy/Dockerfile.control', 'deploy/Dockerfile.nginx', 'deploy/Dockerfile.signaling',
   'deploy/mediamtx.yml', 'deploy/nginx.conf',
   'scripts/local-account.mjs', 'scripts/prepare-core.mjs',
-  'scripts/prepare-release.mjs', 'scripts/server-branding.mjs',
-  'src/accounts.mjs', 'src/capacity.mjs', 'src/grants.mjs', 'src/mediamtx.mjs', 'src/server.mjs',
+  'scripts/prepare-release.mjs', 'scripts/server-branding.mjs', 'scripts/server-tls-reload.mjs',
+  'src/accounts.mjs', 'src/capacity.mjs', 'src/grants.mjs', 'src/mediamtx.mjs', 'src/server.mjs', 'src/signaling-tls-reload.cjs', 'src/webinars.mjs',
   'tests/branding.integration.mjs', 'tests/local-account.test.mjs',
-  'tests/static-signaling.integration.cjs',
-  'tests/media.integration.mjs', 'tests/streaming.test.mjs', 'tests/capacity.test.mjs',
+  'tests/static-signaling.integration.cjs', 'tests/tls-reload.integration.cjs',
+  'tests/media.integration.mjs', 'tests/streaming.test.mjs', 'tests/capacity.test.mjs', 'tests/webinars.test.mjs',
 ];
 if (process.argv.length !== 4 || !/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(process.argv[3])) {
   throw new Error('Usage: node scripts/prepare-release.mjs /empty-output 0.1.0-rc.5');

@@ -21,4 +21,6 @@ pathDefaults:
   maxReaders: 3
   record: false
 paths:
+  "~^vww-[a-f0-9]{64}$":
+    maxReaders: 6
   all_others:
