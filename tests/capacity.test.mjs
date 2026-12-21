@@ -62,3 +62,30 @@ test('revoked configuration cleanup persists across controller restart and retri
   g.revoke('a.example','mediamtx','one');assert.equal((await review()).configCleanupPending,0);
   assert.equal(openGrants(file,key).retiredConfigs().length,0);
 });
+
+test('observations include extensions and reserved stops exactly once, including changes while sampling',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'vw-observe-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const g=openGrants(join(dir,'grants.json'),Buffer.alloc(32,8),Date.now,8,{maxReaderSlots:8,maxReservedKbps:16000});
+  let holds=[];
+  g.attachReservations(()=>holds);
+  assert.ok(g.issue('a.example','mediamtx','one',policy));
+  g.beginHardStop('a.example','one');
+  const mediaStatus={paths:async()=>{
+    holds=[{account:'b.example',maxStreams:1,maxReaders:6,maxIngressKbps:1600}];
+    return [];
+  }};
+  const result=await mediaCapacityObserver({grants:g,mediaStatus})();
+  assert.equal(result.activeGrants,0);
+  assert.equal(result.extensionHolds,1);
+  assert.equal(result.hardStopPending,1);
+  assert.equal(result.usedAllocations,2);
+  assert.equal(result.readerSlots,8);
+  assert.equal(result.reservedKbps,14200);
+  assert.equal(g.canReserve('c.example',policy),false);
+  assert.doesNotMatch(JSON.stringify(result),/example/);
+  const [stop]=g.pendingHardStops();
+  g.finishHardStop(stop.path,stop.generation);
+  assert.equal(g.capacitySnapshot().reservedKbps,11200);
+  holds=[];
+  assert.equal(g.capacitySnapshot().reservedKbps,0);
+});

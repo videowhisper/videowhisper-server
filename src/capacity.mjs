@@ -14,10 +14,7 @@ export function mediaCapacityObserver({ grants, mediaStatus, now = Date.now, cle
       const time = now();
       const rows = grants.snapshot().filter(g => g.engine === 'mediamtx');
       const paths = new Map((await mediaStatus.paths()).filter(p => MEDIA_PATH.test(p.name)).map(p=>[p.name,p]));
-      const result = { activeGrants:0, readerSlots:0, reservedKbps:0, sustainedOvershoots:0, expiredOnline:0, idleRevoked:0, configCleanupPending:0 };
-      const closing = grants.pendingHardStops();
-      result.hardStopPending = closing.length;
-      for (const stop of closing) { result.readerSlots += stop.readers; result.reservedKbps += stop.kbps; }
+      const result = { sustainedOvershoots:0, expiredOnline:0, idleRevoked:0, configCleanupPending:0 };
       for (const grant of rows) {
         const { path, generation, lastAuthorizedAt } = grant;
         const state = paths.get(path);
@@ -26,11 +23,7 @@ export function mediaCapacityObserver({ grants, mediaStatus, now = Date.now, cle
         const active = !isIdle(state);
         const sample = { generation, at:time, wasActive:active || !!(same && prior.wasActive), idleSince:active ? null : same ? prior.idleSince ?? time : time,
           source:state?.source?.id ?? null, bytes:state?.inboundBytes, strikes:0 };
-        if (grant.expires > time) {
-          result.activeGrants++;
-          result.readerSlots += grant.maxReaders ?? 3;
-          result.reservedKbps += (1 + (grant.maxReaders ?? 3)) * (grant.maxIngressKbps ?? 2000);
-        } else if (active) result.expiredOnline++;
+        if (grant.expires <= time && active) result.expiredOnline++;
         if (same && sample.source && sample.source === prior.source && grant.maxIngressKbps &&
           Number.isSafeInteger(sample.bytes) && Number.isSafeInteger(prior.bytes) && sample.bytes >= prior.bytes && time > prior.at) {
           // An estimate from engine counters, not a byte-precise traffic shaper.
@@ -59,6 +52,7 @@ export function mediaCapacityObserver({ grants, mediaStatus, now = Date.now, cle
       result.configCleanupPending=grants.retiredConfigs().length;
       const existing = new Set(rows.map(g=>g.path));
       for (const path of history.keys()) if (!existing.has(path)) history.delete(path);
+      Object.assign(result,grants.capacitySnapshot());
       report(result);
       return result;
     } finally { running = false; }

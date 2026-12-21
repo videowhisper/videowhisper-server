@@ -5,7 +5,7 @@ import { ACCOUNT, accountReader, boundedText } from './accounts.mjs';
 import { MEDIA_PATH, mediaPath, openGrants, safeEqual, STREAM } from './grants.mjs';
 import { mediaMTXStatus } from './mediamtx.mjs';
 import { mediaCapacityObserver } from './capacity.mjs';
-import { WEBINAR_PATH, webinarAuthorizer } from './webinars.mjs';
+import { WEBINAR_PATH, webinarAuthorizer, webinarJournal } from './webinars.mjs';
 
 const MAX_REQUEST = 4096;
 const BEARER = /^Bearer ([a-zA-Z0-9._~-]{16,512})$/i;
@@ -144,6 +144,8 @@ export function streamingServers({ grants, readAccount, endpoints, mediaStatus =
     }
     return reply(response, 404);
   });
+  const stopMonitor = authorizeWebinar?.start?.();
+  if (stopMonitor) callbacks.once('close', stopMonitor);
   return { control, callbacks, recoverHardStops };
 }
 
@@ -157,7 +159,7 @@ function base(value, transport, loopback) {
   return url.href.replace(/\/$/, '');
 }
 
-function start(env) {
+export function start(env, {createWebinarAuthorizer, onCapacity} = {}) {
   const signingKey = env.VWS_STREAMING_SIGNING_KEY;
   if (!/^[a-f0-9]{64}$/i.test(signingKey ?? '')) throw new Error('Set a private 32-byte hex VWS_STREAMING_SIGNING_KEY');
   const allowInsecureLoopback = env.VWS_ALLOW_INSECURE_LOOPBACK === '1';
@@ -186,8 +188,14 @@ function start(env) {
     reserveBudget ? {maxReaderSlots:Number(env.VWS_MAX_READER_SLOTS),maxReservedKbps:Number(env.VWS_MAX_RESERVED_KBPS)} : null);
   const mediaStatus = endpoints.mediamtx ? mediaMTXStatus(env.VWS_MEDIAMTX_API_URL, key) : null;
   if ((reserveBudget || env.VWS_MEDIA_IDLE_CLEANUP === '1') && !mediaStatus) throw new Error('Managed media limits require the private control API');
-  const authorizeWebinar = endpoints.mediamtx ?
-    webinarAuthorizer(env.VWS_WEBINAR_CALLBACK_URL, { allowInsecureLoopback }) : null;
+  if (createWebinarAuthorizer && (!mediaStatus || env.VWS_WEBINAR_CALLBACK_URL)) throw Error('Configure one webinar adapter');
+  const authorizeWebinar = createWebinarAuthorizer ?
+    createWebinarAuthorizer({mediaStatus, grants, key, allowInsecureLoopback}) : endpoints.mediamtx ?
+    webinarAuthorizer(env.VWS_WEBINAR_CALLBACK_URL, {
+      maxWindowSeconds: env.VWS_WEBINAR_MAX_WINDOW_SECONDS,
+      allowInsecureLoopback, mediaStatus,
+      journal: webinarJournal(resolve(env.VWS_GRANTS_FILE || '.runtime/grants.json') + '.webinar', key),
+    }) : null;
   const { control, callbacks, recoverHardStops } = streamingServers({ grants, readAccount, endpoints, mediaStatus, authorizeWebinar });
   const port = (value, fallback) => {
     const number = value === undefined ? fallback : Number(value);
@@ -204,10 +212,18 @@ function start(env) {
     setInterval(() => { if (grants.pendingHardStops().length) void recoverHardStops().catch(() => console.warn('Managed media stop recovery unavailable')); }, 10000).unref();
     const review = mediaCapacityObserver({grants,mediaStatus,cleanup:env.VWS_MEDIA_IDLE_CLEANUP === '1',
       report: result => { if(result.sustainedOvershoots || result.expiredOnline || result.idleRevoked || result.configCleanupPending || result.hardStopPending) console.log(JSON.stringify({mediaCapacity:result})); }});
-    setInterval(() => {
-      if (reserveBudget || env.VWS_MEDIA_IDLE_CLEANUP === '1' || grants.retiredConfigs().length || grants.pendingHardStops().length || grants.snapshot().some(g=>g.maxReaders!==undefined))
-        review().catch(() => console.warn('Managed media capacity observation unavailable'));
-    },10000).unref();
+    const observe = async () => {
+      if (!(onCapacity || reserveBudget || env.VWS_MEDIA_IDLE_CLEANUP === '1' || grants.retiredConfigs().length || grants.pendingHardStops().length || grants.snapshot().some(g=>g.maxReaders!==undefined))) return;
+      try {
+        const result = await review();
+        if (result) await onCapacity?.(result);
+      } catch {
+        console.warn('Managed media capacity observation unavailable');
+        try { await onCapacity?.(null); } catch { /* Missing updates become stale. */ }
+      }
+    };
+    if (onCapacity) void observe();
+    setInterval(observe,10000).unref();
   }
 }
 

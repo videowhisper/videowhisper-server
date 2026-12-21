@@ -1,13 +1,13 @@
 {
   "edition": "free",
-  "release": "0.1.0-rc.11",
+  "release": "0.1.0-rc.12",
   "files": {
     ".dockerignore": "902a8a70cf9ab582e30649173474d7d2a7e96a01fe72718dde3a5eba42283c72",
     ".gitignore": "0de326622bac843aaa12b30398e44bce73a2e64f22a11d2e6c11e8131b1ed18d",
     "LICENSE": "e1c15e91ce22ab264ab9919b44f16f6420e80f0e44444295853e8236d0470947",
-    "README.md": "0d4cc59ecb296dcb2229c69092c64cb380deff2b531e1f9b7d26a739a2556584",
+    "README.md": "737ed2bb7daef6afaebb212dc4a60fdd4fdd72e949393ca1c6969f79b0a056be",
     "SECURITY.md": "bf89857950e7f4a27aeb3c907c8434eca285d7d301aa18523294499c4ab09849",
-    "compose.yml": "95844e28c752f0e23e0b6a608139590329bd312e3989bf417449c7c5c85000cf",
+    "compose.yml": "d2c4341efc993bacfd9d22f49e4ac2a0862b1e014f1c09b86469815ac800970f",
     "core.json": "3b441ee2ba3f65b831b311bc47206dd1855f42424669252cda2e422ec085b580",
     "package.json": "7f930ac4ccc281d95b976885b35053e7cfe11469547e474f5b58e3e9772a9bd3",
     "deploy/Dockerfile.control": "bf0d654c599328dcfac6dede83f16e1314520fb1fa03e1d15cdcd8ebedccb54b",
@@ -21,19 +21,19 @@
     "scripts/server-branding.mjs": "14c7e4b4547c9e553237cc58cad4e1ba42b84277fe67c3fa6c090783b0b7423a",
     "scripts/server-tls-reload.mjs": "287dde6487b94cb552766fbf77095a9df349897672b063e6fad57bca7cf8f22d",
     "src/accounts.mjs": "707d648ba47e2563f7c39c07e1b28a8a5165f4a2feb0b07cb930f147eea10285",
-    "src/capacity.mjs": "16002c2d2115f119f251b79dc59951c707aa5601a3fc7136c70c8c76359516a2",
-    "src/grants.mjs": "050e4452720fb20b2a1c16fc54ab01297e6fc2b0511fd431a73a6dd9af92bcbe",
-    "src/mediamtx.mjs": "fba208faad559e591851e30829fd4d203703ebc5ef1c9df7143d88d3483d670c",
-    "src/server.mjs": "92a5e59b8b94d1f98dddfdbc61d944a2075ffb6d1e36ef364e1f9ef696d9333c",
+    "src/capacity.mjs": "41af88c4253be215ed4a497addc1885321a7f1f1dde15aee1cdd506062ac2c5f",
+    "src/grants.mjs": "66008871409890fe60d71e8c0333f09582be475ac1556cbfea3f45a81e0b7bb9",
+    "src/mediamtx.mjs": "b79619a7707e5c290029246d95244bfea4fc4b86785d3f53d81b98d8ee353c5d",
+    "src/server.mjs": "aadc9a0bafb4c7f465203e3c75848f268b5c338083f4e82f5ba9790ebd00f20d",
     "src/signaling-tls-reload.cjs": "6a1f286c353c620fdddfc6dc2731a00edfb968027f7598b301156a4e660a952a",
-    "src/webinars.mjs": "e0a8600ed74ef018fc690ebc848871e698987be8945cf7682e22db28320bbfa8",
+    "src/webinars.mjs": "68f3e724d39710fc514de6213fe022148c360996493d5e3222abbd56b9c3cec5",
     "tests/branding.integration.mjs": "355d516c7d2d2955fca4348c9acd83335f0f60cc627080bb9ce7076287cf5b77",
     "tests/local-account.test.mjs": "2239c11f80f55599d1189f76304f202b788638e08f8d2709718a895d66589410",
     "tests/static-signaling.integration.cjs": "5207dccf25b8ad90c0d6111106f2e2ce7d9464e09dcc2e6fba1af1dbf23d1aa5",
     "tests/tls-reload.integration.cjs": "7abd806833852f6acc901b581004889b72131e6568a074fc043972d32a4b1b5a",
     "tests/media.integration.mjs": "33d074bfba0aa33468aeb36d1f8bfd42ad8a6d058f134b86427d548e706dfd7a",
     "tests/streaming.test.mjs": "b2626417cdf9c1257850d704cfb7a30f9ced515a06b0b3a3d824e55822f49e5c",
-    "tests/capacity.test.mjs": "50cbc01131d148c265b24493c8021e2e85d1da6973a81e45d7a0919743708313",
-    "tests/webinars.test.mjs": "dec58b2bdefd038e7c2bac4b85a79e59ddc75a143e0b8d0c6ec340339adb6750"
+    "tests/capacity.test.mjs": "d01b2a62b2e7f48bdbf020b7c93f500501a5e01884eee62d97848b4effad0a6f",
+    "tests/webinars.test.mjs": "adb4445397f6c074e4d63e856eef126bc102988890268706b74e2a18e2775117"
   }
 }

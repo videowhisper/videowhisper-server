@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedText } from './accounts.mjs';
 import { MEDIA_PATH } from './grants.mjs';
+import { WEBINAR_PATH } from './webinars.mjs';
 
 const MAX_STATUS_BYTES = 64 * 1024;
 
@@ -50,6 +51,28 @@ export function mediaMTXStatus(value, signingKey) {
     try { return await work; } finally { if (locks.get(path) === work) locks.delete(path); }
   }
 
+  async function closeExact(path) {
+    return locked(path, async () => {
+      const subjects = async () => {
+        // Session inventory includes peers while negotiating, not only
+        // the established source/readers on the path. Do not interpret
+        // a partial/paginated inventory as proof of a completed stop.
+        const current = await sample(new URL('/v3/webrtc/sessions/list?itemsPerPage=100',endpoint));
+        if (!current || !Array.isArray(current.items) || current.itemCount !== current.items.length || current.items.length > 100) throw Error('Incomplete media session snapshot');
+        return current.items.filter(peer => peer.path === path);
+      };
+      for (let attempt = 0; attempt < 2; ++attempt) {
+        const peers = await subjects();
+        if (peers.some(peer => !/^[a-f0-9-]{36}$/.test(peer.id ?? '')) || peers.length > 17) throw new Error('Invalid or excessive media session scope');
+        // Only the exact already revoked path. Sample twice even if the
+        // first list is empty, allowing a bounded negotiation grace.
+        if (peers.length) await Promise.all(peers.map(({id}) => call(new URL('/v3/webrtc/sessions/kick/' + id, endpoint), 'POST')));
+        await delay(350);
+      }
+      if ((await subjects()).length) throw new Error('Media path still has connected peers');
+    });
+  }
+
   return {
     token,
     async ensureReaders(path, readers) {
@@ -74,26 +97,24 @@ export function mediaMTXStatus(value, signingKey) {
     },
     async path(path) { return sample(pathURL(path)); },
     async closeWebRTC(path) {
-      return locked(path, async () => {
-        const subjects = async () => {
-          pathName(path);
-          // Session inventory includes peers while negotiating, not only
-          // the established source/readers on the path. Do not interpret
-          // a partial/paginated inventory as proof of a completed stop.
-          const current = await sample(new URL('/v3/webrtc/sessions/list?itemsPerPage=100',endpoint));
-          if (!current || !Array.isArray(current.items) || current.itemCount !== current.items.length || current.items.length > 100) throw Error('Incomplete media session snapshot');
-          return current.items.filter(peer => peer.path === path);
-        };
-        for (let attempt = 0; attempt < 2; ++attempt) {
-          const peers = await subjects();
-          if (peers.some(peer => !/^[a-f0-9-]{36}$/.test(peer.id ?? '')) || peers.length > 17) throw new Error('Invalid or excessive media session scope');
-          // Only the exact already revoked path. Sample twice even if the
-          // first list is empty, allowing a bounded negotiation grace.
-          if (peers.length) await Promise.all(peers.map(({id}) => call(new URL('/v3/webrtc/sessions/kick/' + id, endpoint), 'POST')));
-          await delay(350);
-        }
-        if ((await subjects()).length) throw new Error('Media path still has connected peers');
-      });
+      pathName(path);
+      return closeExact(path);
+    },
+    async webinarPath(path) {
+      if (typeof path !== 'string' || !WEBINAR_PATH.test(path)) throw Error('Invalid webinar path');
+      return sample(new URL('/v3/paths/get/' + path,endpoint));
+    },
+    // Read only. Never change engine configuration from an authorization callback.
+    async readerLimits() {
+      const current = await sample(new URL('/v3/config/paths/list?itemsPerPage=100',endpoint));
+      if (!current || !Array.isArray(current.items) || current.itemCount !== current.items.length ||
+          current.items.length > 100) throw Error('Incomplete reader configuration');
+      return current.items.map(({name,maxReaders,overridePublisher,record}) =>
+        ({name,maxReaders,overridePublisher,record}));
+    },
+    async closeWebinar(path) {
+      if (typeof path !== 'string' || !WEBINAR_PATH.test(path)) throw Error('Invalid webinar path');
+      return closeExact(path);
     },
     async dropIdleConfig(path, readers, stillInactive) {
       return locked(path, async () => {

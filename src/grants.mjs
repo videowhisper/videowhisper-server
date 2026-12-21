@@ -70,7 +70,40 @@ export function openGrants(file, signingKey, now = Date.now, maxActive = MAX_GRA
     return grant?.expires > now() ? grant : null;
   }
 
+  // One controller owns all reservations. Extensions supply live and
+  // closing allocations synchronously, including during restart recovery.
+  let reservations;
+  const total = (ordinary, extra, closing) => [...[...ordinary, ...extra].map(reservation), ...closing].reduce(
+    (a,b) => ({readers:a.readers+b.readers,kbps:a.kbps+b.kbps}),{readers:0,kbps:0});
+  function canReserve(account, policy, active = [...records.values()].filter(g => g.expires > now())) {
+    const extra = reservations?.() ?? [];
+    const closing = [...hardStops.values()];
+    const count = [...active, ...closing, ...extra].filter(grant => grant.account === account).length;
+    if (count >= policy.maxStreams || active.length + closing.length + extra.length >= maxActive) return false;
+    if (extra.some(g => g.account === account && count >= g.maxStreams)) return false;
+    if (capacity) {
+      const used = total(active,[...extra,policy],closing);
+      if (!(used.readers <= capacity.maxReaderSlots && used.kbps <= capacity.maxReservedKbps)) return false;
+    }
+    return true;
+  }
+
   return {
+    // Take one synchronous, anonymous snapshot using the admission budget.
+    // Include all engines and allocations awaiting durable cleanup.
+    capacitySnapshot() {
+      const time = now(), active = [...records.values()].filter(g => g.expires > time);
+      const extra = reservations?.() ?? [], closing = [...hardStops.values()];
+      const {readers,kbps} = total(active,extra,closing);
+      if (![readers,kbps].every(n => Number.isSafeInteger(n) && n >= 0)) throw Error('Invalid capacity snapshot');
+      return {activeGrants:active.length, extensionHolds:extra.length, hardStopPending:closing.length,
+        usedAllocations:active.length + extra.length + closing.length, readerSlots:readers, reservedKbps:kbps};
+    },
+    attachReservations(provider) {
+      if (reservations || typeof provider !== 'function') throw Error('Invalid capacity provider');
+      reservations = provider;
+    },
+    canReserve(account, policy) { return canReserve(account, policy); },
     issue(account, engine, stream, policy, deadline = Infinity) {
       if (deadline <= now()) return null;
       const path = mediaPath(account, stream, engine);
@@ -81,17 +114,11 @@ export function openGrants(file, signingKey, now = Date.now, maxActive = MAX_GRA
       const prior = active.get(path);
       if (prior?.expires > deadline) return null;
       if (!prior) {
-        const closing = [...hardStops.values()];
-        const count = [...active.values(), ...closing].filter(grant => grant.account === account).length;
-        if (count >= policy.maxStreams || active.size + closing.length >= maxActive) return null;
+        if (!canReserve(account, policy, [...active.values()])) return null;
         // Reserve room for every active managed configuration to retire,
         // so a full cleanup queue can never prevent an authorized revoke.
         if (engine==='mediamtx' && policy.maxReaders!==undefined && !nextRetired.has(path) &&
             nextRetired.size+[...active.values()].filter(g=>g.engine==='mediamtx'&&g.maxReaders!==undefined).length>=MAX_GRANTS) return null;
-        if (capacity) {
-          const used = [...[...active.values(), policy].map(reservation), ...closing].reduce((a,b) => ({readers:a.readers+b.readers,kbps:a.kbps+b.kbps}),{readers:0,kbps:0});
-          if (used.readers > capacity.maxReaderSlots || used.kbps > capacity.maxReservedKbps) return null;
-        }
       }
       // Do not widen/narrow the allocation of an already admitted broadcast.
       // A replacement plan applies at the next grant, after stop or expiry.
