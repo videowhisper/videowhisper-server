@@ -114,13 +114,15 @@ management APIs to the Internet.
 
 ## Configure accounts through VideoWhisper CRM
 
-Choose either `VWS_CRM_SETTINGS_URL` or the local account file. For CRM mode,
-set a fixed HTTPS VideoWhisper CRM `/wp-json/video-live-support/v1/remote/settings`
-URL. Configure its Remote Connect output allowlist to include the non-secret
-`streamingMedia` account property. On each account grant only the required engines.
-For a single-account test, set `VWS_CRM_ACCOUNT` to its lowercase account name.
-Use `VWS_CRM_POLICY_FIELD` to select a dedicated, non-secret property exported by
-CRM. The default field is `streamingMedia`.
+For a WordPress dashboard, we recommend [Live Support Tickets CRM](https://wordpress.org/plugins/live-support-tickets/). It lets you assign accounts to plans, set room and connection limits, review recorded signaling usage and control stream grants on your own server. The WordPress plugin works on its own. Skip this setup for the local-file demo.
+
+1. For persistent accounts and usage, configure the [signaling core](https://github.com/videowhisper/videowhisper-webrtc) with a dedicated private MySQL database. Set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` in the signaling environment, remove demo static credentials and start signaling to create its tables. Keep the database private. Back up existing data first.
+2. Install and activate the plugin. In **Support CRM → Settings → Accounts**, connect that database and set the secure WebRTC URL. In **Account plans**, choose `roomParticipants` and, if needed, `connections` with `strictMediaConnections`. Assign the plan to a dedicated account owned by a confirmed contact. Review usage in account statistics after signaling activity. These statistics are separate from active media grants.
+3. For media grants, publish the controller behind HTTPS on the signaling hostname. In WordPress, set `define( 'VWS_STREAMING_MEDIA_CONTROL_URL', 'https://stream.example.org/v1/streams' );` in `wp-config.php` using your own hostname. Review registration and consent settings before enabling **Remote Connect API**. Set the plan’s `streamingMedia` JSON as shown below. Leave it unset on the account to inherit the plan, narrow it with another complete policy, or set `{"enabled":false}` to deny. Keep the policy and controller URL out of client push lists.
+4. In the controller environment, unset `VWS_LOCAL_ACCOUNTS_FILE`, set `VWS_CRM_SETTINGS_URL=https://wordpress.example.org/wp-json/video-live-support/v1/remote/settings` using your WordPress hostname, and keep the default `VWS_CRM_POLICY_FIELD=streamingMedia`. For one account, set `VWS_CRM_ACCOUNT` to its lowercase name. Recreate the controller with the new environment.
+5. Use the grant example above with that account, its server-side token and your HTTPS controller. Check that the selected engine works, then revoke the test grant. Keep account tokens out of browsers and logs.
+
+In the manual plan JSON editor, use the following object. In the individual `streamingMedia` field, enter only the inner object.
 
 ```json
 {
